@@ -8,11 +8,14 @@ from ..booth_attr_bundler.contracts import BoothProfile, VisitorStrollContext
 from ..booth_attr_bundler.service import BoothAttrBundlerService
 from ..closing_window_boost.service import ClosingWindowBoostService
 from ..core.fair_state_store import FairStateStore, load_fair_policy
+from ..craft_spacing_opt.contracts import SpacingRankResult
 from ..craft_spacing_opt.service import CraftSpacingOptService
 from ..fair_quota_registry.service import FairQuotaRegistryService
 from ..stroll_repeat_guard.contracts import BoothExposureRecord
 from ..stroll_repeat_guard.service import StrollRepeatGuardService
 from ..visit_score_calib.service import VisitScoreCalibService
+from ..walk_route_planner.contracts import WalkRoutePlan
+from ..walk_route_planner.service import WalkRoutePlannerService
 from .contracts import MarketRankResult
 from .invariant_auditor import RankInvariantAuditor
 
@@ -29,6 +32,7 @@ class MarketRankJournalService:
         self.closing_boost = ClosingWindowBoostService(self.store, self.quota_registry, self.policy)
         self.repeat_guard = StrollRepeatGuardService(self.store, self.policy)
         self.spacing_opt = CraftSpacingOptService(self.quota_registry, self.policy)
+        self.walk_planner = WalkRoutePlannerService(self.policy)
         self.auditor = RankInvariantAuditor(self.store)
 
     def seed_quota_editions(self, editions: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -51,6 +55,7 @@ class MarketRankJournalService:
         urgency_scale: float = 1.0,
         temperature_override: float | None = None,
         fair_date: str | None = None,
+        dwell_minutes_by_booth: dict[str, float] | None = None,
     ) -> MarketRankResult:
         booths = [BoothProfile.from_dict(r) for r in booth_rows]
         ctx = VisitorStrollContext.from_dict(context_payload)
@@ -83,6 +88,13 @@ class MarketRankJournalService:
             urgency_scale=urgency_scale,
         )
 
+        walk_plan = self.walk_planner.plan_route(
+            booths=booths,
+            context=ctx,
+            spacing_result=spacing_res,
+            dwell_minutes_by_booth=dwell_minutes_by_booth,
+        )
+
         active_ed = self.quota_registry.get_active_edition(fair_date=fair_date)
         quota_conserved = (
             sum(active_ed.allocated_slots.values()) == active_ed.total_slots
@@ -95,6 +107,7 @@ class MarketRankJournalService:
             relevant_booth_ids=ctx.relevant_booth_ids,
             batch_invariant=batch_invariant,
             quota_conserved=quota_conserved,
+            walk_plan=walk_plan,
         )
 
         return MarketRankResult(
@@ -110,10 +123,28 @@ class MarketRankJournalService:
             ranked_items=tuple(item.to_dict() for item in spacing_res.ranked_items),
             deferred_items=tuple(d.to_dict() for d in spacing_res.deferred_items),
             ood_rejected_ids=calib_batch.ood_rejected_ids,
+            walk_route=walk_plan.to_dict(),
         )
 
     def list_journal_entries(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.auditor.fetch_entries(limit=limit)
+
+    def plan_walk_route(
+        self,
+        booth_rows: Sequence[dict[str, Any]],
+        context_payload: dict[str, Any],
+        spacing_result: SpacingRankResult,
+        dwell_minutes_by_booth: dict[str, float] | None = None,
+    ) -> WalkRoutePlan:
+        """Re-plan a walkable route for an existing fine-ranking result deterministically."""
+        booths = [BoothProfile.from_dict(r) for r in booth_rows]
+        ctx = VisitorStrollContext.from_dict(context_payload)
+        return self.walk_planner.plan_route(
+            booths=booths,
+            context=ctx,
+            spacing_result=spacing_result,
+            dwell_minutes_by_booth=dwell_minutes_by_booth,
+        )
 
     def close(self) -> None:
         self.store.close()

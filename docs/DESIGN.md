@@ -20,7 +20,8 @@
 | 临闭时段提权 (`closing_window_boost`) | 计算临闭倒计时 Sigmoid 紧迫度并按显式优先级仲裁可达与淘汰规则 | `POST /api/rank` | `src/craft_fair_rank/closing_window_boost/contracts.py` `src/craft_fair_rank/closing_window_boost/urgency_curve.py` `src/craft_fair_rank/closing_window_boost/service.py` | `tests/test_closing_window_boost.py` |
 | 曝光疲劳抑制 (`stroll_repeat_guard`) | 同步游客曝光台账并计算 IPS 位置纠偏与指数重复曝光衰减 | `POST /api/rank` | `src/craft_fair_rank/stroll_repeat_guard/contracts.py` `src/craft_fair_rank/stroll_repeat_guard/fatigue_debiaser.py` `src/craft_fair_rank/stroll_repeat_guard/service.py` | `tests/test_stroll_repeat_guard.py` |
 | 品类间隔重排 (`craft_spacing_opt`) | 执行滑动窗门类打散与配额上限约束重排并保持信号尺度不变 | `POST /api/rank` | `src/craft_fair_rank/craft_spacing_opt/contracts.py` `src/craft_fair_rank/craft_spacing_opt/window_reranker.py` `src/craft_fair_rank/craft_spacing_opt/service.py` | `tests/test_craft_spacing_opt.py` |
-| 精排日志核验 (`market_rank_journal`) | 编排全链路重排、核验批不变性与空集安全指标并持久化至 WAL | `GET /api/journal/entries` | `src/craft_fair_rank/market_rank_journal/contracts.py` `src/craft_fair_rank/market_rank_journal/invariant_auditor.py` `src/craft_fair_rank/market_rank_journal/service.py` | `tests/test_market_rank_journal.py` |
+| 可走完路线编排 (`walk_route_planner`) | 基于步行矩阵与收摊时窗逐站叠加步行/停留，生成抵达不晚于收摊的终排单并仲裁跨区代价 | `POST /api/walk-route` | `src/craft_fair_rank/walk_route_planner/contracts.py` `src/craft_fair_rank/walk_route_planner/walk_matrix.py` `src/craft_fair_rank/walk_route_planner/route_planner.py` `src/craft_fair_rank/walk_route_planner/service.py` | `tests/test_walk_route_planner.py` |
+| 精排日志核验 (`market_rank_journal`) | 编排全链路重排、核验批不变性与空集安全指标并持久化至 WAL（含步行时序台账） | `GET /api/journal/entries` | `src/craft_fair_rank/market_rank_journal/contracts.py` `src/craft_fair_rank/market_rank_journal/invariant_auditor.py` `src/craft_fair_rank/market_rank_journal/service.py` | `tests/test_market_rank_journal.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,12 +37,14 @@
 | 置信度校准与分布外拒识 | 未校准过自信分数放行分布外噪声摊位；直觉处理易导致：对全零或扁平噪声特征给出接近 1.0 的高置信 | 网格拟合温度缩放降低 ECE 并以自由能阈值 `E(x) > cutoff` 拒识 OOD | `src/craft_fair_rank/visit_score_calib/logit_calibrator.py:113` | `tests/test_visit_score_calib.py::TestVisitScoreCalib::test_temperature_calibration_reduces_ece_and_rejects_ood` |
 | 多路异构分数融合与位置纠偏 | 临闭提权、访问分与曝光疲劳异构尺度叠加且前门曝光倾斜；直觉处理易导致：某路分值放大百倍即垄断重排，深巷优质摊位被埋没 | `rank_normalize_map` 秩归一融合 + IPS 纠偏与指数曝光疲劳衰减 | `src/craft_fair_rank/craft_spacing_opt/window_reranker.py:15` | `tests/test_craft_spacing_opt.py::TestCraftSpacingOpt::test_urgency_scale_invariance_via_rank_normalization` |
 | 单条与拼批推理结果一致性 (`batch=1` 逐条评估与填充至 `batch=16` 混批推理结果不一致) | 批统计或未屏蔽的填充位污染有效摊位特征与打分 | 单样本独立特征归一 + `valid_mask` 严格隔离填充位，误差 `< 1e-6` | `src/craft_fair_rank/booth_attr_bundler/feature_assembler.py:37` | `tests/test_booth_attr_bundler.py::TestBoothAttrBundler::test_batch_one_equals_padded_batch_outputs_within_1e6` |
+| 远端临闭摊与近端宽裕摊的路线取舍 | 先赶远端再顺逛近端可增加覆盖却更绕；若只按单摊分值排位，会出现抵达晚于收摊或四区来回折返；直觉处理易导致：贪心选最近摊位，错过即将收摊的远端高价值摊 | 逐站累计前序步行+停留计算抵达余量，硬约束 `slack >= buffer`，并以分值秩、紧迫度/余量与显式跨区代价的确定性插入分仲裁，输出含总步行与逐站余量的时序台账 | `src/craft_fair_rank/walk_route_planner/route_planner.py:84` | `tests/test_walk_route_planner.py::TestWalkRoutePlanner::test_urgent_far_booth_prioritized_over_comfortable_near_booth` |
 
 ## 4. 核心不变式与一致性约束
 
 - 配额守恒不变量：任意时刻活跃版本的各门类分配整数槽位之和严格等于 `total_slots`，且终排单中各门类入选数不超过配额上限。
 - 滑动窗间隔不变量：任意连续 `sliding_window` 个已排摊位内同一手作门类出现次数不超过 `max_per_craft_in_window`。
 - 批推理不变性：`batch=1` 与任意填充长度 `batch=N` 对同一非填充摊位的校准得分最大绝对偏差 `< 1e-6`。
+- 可走完路线不变量：终排单每一站抵达时刻不晚于该摊收摊时刻扣除浏览余量（`arrival_slack_min >= browse_buffer_minutes`），`total_walk_minutes` 严格等于逐站 `walk_from_previous_min` 之和，且相同输入重算得到相同 `route_digest` 与逐站抵达余量。
 
 ## 5. 运行边界与非目标范围
 

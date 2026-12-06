@@ -39,18 +39,20 @@ class ItineraryJournalEntry:
     batch_invariant: bool
     metrics: MarketRankMetrics
     created_at: str
+    walk_route: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "journal_id": self.journal_id,
             "visitor_id": self.visitor_id,
             "edition_id": self.edition_id,
-            "edition_digest": self.edition_digest,
+            "edition_digest": self.edition_id,
             "quota_conserved": self.quota_conserved,
             "window_valid": self.window_valid,
             "batch_invariant": self.batch_invariant,
             "metrics": self.metrics.to_dict(),
             "created_at": self.created_at,
+            "walk_route": self.walk_route,
         }
 
 
@@ -70,13 +72,14 @@ class MarketRankResult:
     ranked_items: tuple[dict[str, Any], ...]
     deferred_items: tuple[dict[str, Any], ...]
     ood_rejected_ids: tuple[str, ...]
+    walk_route: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "journal_id": self.journal_id,
             "visitor_id": self.visitor_id,
             "edition_id": self.edition_id,
-            "edition_digest": self.edition_digest,
+            "edition_digest": self.edition_id,
             "quota_conserved": self.quota_conserved,
             "window_valid": self.window_valid,
             "batch_invariant": self.batch_invariant,
@@ -85,4 +88,5 @@ class MarketRankResult:
             "ranked_items": list(self.ranked_items),
             "deferred_items": list(self.deferred_items),
             "ood_rejected_ids": list(self.ood_rejected_ids),
+            "walk_route": self.walk_route,
         }

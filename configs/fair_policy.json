@@ -25,5 +25,13 @@
     "visit_weight": 0.50,
     "urgency_weight": 0.30,
     "debias_weight": 0.20
+  },
+  "walk_route": {
+    "default_dwell_minutes": 10.0,
+    "browse_buffer_minutes": 10.0,
+    "cross_zone_penalty_min": 3.0,
+    "score_weight": 0.45,
+    "slack_weight": 0.35,
+    "cross_zone_weight": 0.20
   }
 }

@@ -12,7 +12,8 @@
 - `closing_window_boost`: 计算临闭摊位 Sigmoid 倒计时紧迫度提权，并按显式优先级仲裁闭市淘汰、非遗大师提权与避雨兜底规则。
 - `stroll_repeat_guard`: 记录游客摊位曝光台账，计算 IPS 位置纠偏与指数曝光疲劳抑制权重，安全处理全负或空曝光历史。
 - `craft_spacing_opt`: 在 Hamilton 门类配额上限与滑动窗间隔约束下执行融合重排，保持异构分值尺度不变性与批推理等价性。
-- `market_rank_journal`: 编排端到端精排重排流水线，记录配额守恒、滑动窗间隔及单批/填充批对齐不变量至 WAL 审计日志。
+- `walk_route_planner`: 基于展区步行矩阵、停留时长与收摊时窗，逐站叠加前序步行与停留生成可走完的终排单；硬约束抵达不晚于收摊（扣除浏览余量），并以抵达余量、紧迫度与跨区代价确定性仲裁下一站，台账留存总步行耗时与逐站抵达余量。
+- `market_rank_journal`: 编排端到端精排重排流水线，记录配额守恒、滑动窗间隔、单批/填充批对齐不变量及步行路线时序台账至 WAL 审计日志。
 
 ## 快速运行
 
@@ -22,6 +23,9 @@ PYTHONPATH=src python3 -m craft_fair_rank.cli demo
 
 # 运行脏分布与不变量检验演示（含 OOD 拒识、Hamilton 余数守恒、批不变性对比）
 PYTHONPATH=src python3 -m craft_fair_rank.cli degraded
+
+# 生成可走完的游览终排单（含总步行耗时与逐站抵达余量台账）
+PYTHONPATH=src python3 -m craft_fair_rank.cli walk-route --top-k 6
 
 # 启动标准库 HTTP API 服务（默认端口 18412）
 PYTHONPATH=src python3 -m craft_fair_rank.server --host 0.0.0.0 --port 18412
@@ -39,4 +43,5 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 - `POST /api/quotas/promote`: 推进配额版本状态（CAS 乐观锁）
 - `POST /api/calib/score`: 执行温度缩放校准、OOD 能量拒识与批不变性评分
 - `POST /api/rank`: 执行完整非遗摊位精排、临闭提权、疲劳抑制与滑动窗打散重排
+- `POST /api/walk-route`: 基于精排终排单生成可走完路线（收摊硬约束、跨区代价与步行时序台账）
 - `GET /api/journal/entries`: 查询精排审计日志与守恒核验记录

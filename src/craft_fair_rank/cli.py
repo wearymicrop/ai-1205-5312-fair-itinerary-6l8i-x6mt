@@ -132,6 +132,34 @@ def run_rank_command(top_k: int, raining: bool, pad_to: int | None) -> dict[str,
             svc.close()
 
 
+def run_walk_route_command(top_k: int, dwell: float | None, pad_to: int | None) -> dict[str, Any]:
+    sdir = _sample_dir()
+    booths_data = _read_json(sdir / "craft_fair_booths.json")
+    sched_data = _read_json(sdir / "craft_quota_schedule.json")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        svc = MarketRankJournalService(db_path=str(Path(tmpdir) / "walk_route_cli.db"))
+        try:
+            svc.seed_quota_editions(sched_data["quota_editions"])
+            ctx = dict(booths_data["visitor_context"])
+            ctx["top_k"] = top_k
+            dwell_map = None
+            if dwell is not None:
+                dwell_map = {b["booth_id"]: float(dwell) for b in booths_data["booths"]}
+            res = svc.rank_itinerary(
+                booth_rows=booths_data["booths"],
+                context_payload=ctx,
+                exposure_rows=booths_data["exposure_history"],
+                pad_to_batch=pad_to,
+                dwell_minutes_by_booth=dwell_map,
+            )
+            return {
+                "ranked_booth_ids": [i["booth_id"] for i in res.ranked_items],
+                "walk_route": res.walk_route,
+            }
+        finally:
+            svc.close()
+
+
 def run_quota_alloc(total_slots: int) -> dict[str, Any]:
     sdir = _sample_dir()
     sched_data = _read_json(sdir / "craft_quota_schedule.json")
@@ -150,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rank.add_argument("--raining", action="store_true")
     p_rank.add_argument("--pad-to", type=int, default=None)
 
+    p_walk = sub.add_parser("walk-route", help="Build the walkable closing-feasible final route")
+    p_walk.add_argument("--top-k", type=int, default=6)
+    p_walk.add_argument("--dwell", type=float, default=None, help="Fixed dwell minutes applied to every booth")
+    p_walk.add_argument("--pad-to", type=int, default=None)
+
     p_quota = sub.add_parser("quota-alloc", help="Run Hamilton largest-remainder slot allocation")
     p_quota.add_argument("--total-slots", type=int, default=7)
 
@@ -161,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
         payload = run_degraded(db_override)
     elif args.command == "rank":
         payload = run_rank_command(args.top_k, args.raining, args.pad_to)
+    elif args.command == "walk-route":
+        payload = run_walk_route_command(args.top_k, args.dwell, args.pad_to)
     elif args.command == "quota-alloc":
         payload = run_quota_alloc(args.total_slots)
     else:

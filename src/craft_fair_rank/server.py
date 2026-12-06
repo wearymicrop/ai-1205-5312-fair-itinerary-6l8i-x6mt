@@ -25,6 +25,7 @@ CRAFT_ROUTES = [
     {"method": "POST", "path": "/api/quotas/promote", "summary": "Promote quota edition with CAS version lock"},
     {"method": "POST", "path": "/api/calib/score", "summary": "Temperature-calibrated booth scoring and OOD check"},
     {"method": "POST", "path": "/api/rank", "summary": "Run full craft spacing, urgency, and fatigue reranking"},
+    {"method": "POST", "path": "/api/walk-route", "summary": "Build walkable closing-feasible final route with timing ledger"},
 ]
 
 
@@ -135,8 +136,23 @@ class CraftFairHandler(BaseHTTPRequestHandler):
                     urgency_scale=float(body.get("urgency_scale", 1.0)),
                     temperature_override=body.get("temperature"),
                     fair_date=body.get("fair_date"),
+                    dwell_minutes_by_booth=body.get("dwell_minutes_by_booth"),
                 )
                 self._reply(HTTPStatus.OK, res.to_dict())
+                return
+
+            if path == "/api/walk-route":
+                booths = body.get("booths", srv.default_booths)
+                ctx = body.get("visitor_context", srv.default_context)
+                ranked = srv.service.rank_itinerary(
+                    booth_rows=booths,
+                    context_payload=ctx,
+                    exposure_rows=body.get("exposure_history", srv.default_history),
+                    pad_to_batch=body.get("pad_to_batch"),
+                    fair_date=body.get("fair_date"),
+                    dwell_minutes_by_booth=body.get("dwell_minutes_by_booth"),
+                )
+                self._reply(HTTPStatus.OK, ranked.walk_route)
                 return
 
             self._reply(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": path})

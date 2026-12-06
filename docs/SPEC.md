@@ -10,7 +10,8 @@
 4. `closing_window_boost`：依赖 `core.fair_state_store`、`fair_quota_registry.contracts`、`fair_quota_registry.service`。执行临闭摊位 Sigmoid 倒计时提权与多规则确定性优先级仲裁。
 5. `stroll_repeat_guard`：依赖 `core.fair_state_store`、`booth_attr_bundler.contracts`。维护游客曝光记忆，计算 IPS 位置纠偏与疲劳衰减因子，并安全处理空曝光/零转化分桶。
 6. `craft_spacing_opt`：依赖 `booth_attr_bundler.contracts`、`visit_score_calib`、`fair_quota_registry`、`closing_window_boost`、`stroll_repeat_guard`。执行滑动窗品类打散与配额约束重排。
-7. `market_rank_journal`：依赖 `core.fair_state_store` 及上述各模块公开服务门面，持久化重排不变量、安全离线指标（空正样本返回显式码）与单批/填充批一致性对账。
+7. `walk_route_planner`：依赖 `booth_attr_bundler.contracts`、`craft_spacing_opt.contracts`。在精排终排单基础上，按游客位置、步行矩阵、停留时长与收摊时窗生成可走完的游览路线，逐站叠加前序步行与停留，拒绝抵达晚于收摊（扣除浏览余量）的摊位，并以展区接近度与跨区代价参与下一站仲裁。
+8. `market_rank_journal`：依赖 `core.fair_state_store` 及上述各模块公开服务门面，持久化重排不变量、安全离线指标（空正样本返回显式码）、单批/填充批一致性对账以及步行路线时序台账。
 
 ## 2. 核心数学公式与数值不变量
 
@@ -18,6 +19,9 @@
 - **温度缩放与自由能 OOD 拒识**：$p_i = \text{softmax}(z / T)_i$，自由能 $E(z) = -T \cdot \text{logsumexp}(z / T)$；当 $E(z) > \tau_{\text{ood}}$ 时触发 `OOD_BOOTH_REJECTED`。
 - **Batch Invariance**：任何交叉统计均显式屏蔽 `is_padding=True` 槽位且不跨样本污染特征统计量，`batch=1` 与 `batch=N`（含任意数量填充位）有效输出误差 `< 1e-6`。
 - **临闭倒计时 Sigmoid 提权**：对可达摊位（`closing_in_min >= walk_min + buffer_min`），紧迫度增益 $\sigma(k \cdot (m_0 - \text{remaining}))$。
+- **可走完路线时序台账**：从游客位置出发，逐站维护累计步行 $W_k=\sum_{j\le k}\text{walk}_j$ 与累计耗时 $T_k=T_{k-1}+\text{walk}_k+\text{dwell}_k$，第 $k$ 站抵达时刻 $A_k=T_{k-1}+\text{walk}_k$，抵达余量 $\text{slack}_k=\text{closing}_k-A_k$；硬约束 $\text{slack}_k\ge\text{buffer}$，违反即记 `UNREACHABLE_BEFORE_CLOSING` 并不排入终排单。
+- **步行矩阵与跨区代价**：摊位间步行 $\text{walk}(i,j)=\alpha(w_i+w_j)+\beta\cdot\mathbb{1}[\text{zone}_i\ne\text{zone}_j]$（$\alpha=0.55$，$\beta$ 为跨区惩罚分钟），同区紧凑、跨区显式计费，避免四区来回跳。
+- **下一站确定性仲裁**：在可行候选中按插入分 $\lambda_s\,\text{rank}(\text{score})+\lambda_m\,\tfrac{1}{2}(\text{urgency}+\text{slack\_term})-\lambda_z\,\mathbb{1}[\text{跨区}]$ 排序，平局依次以精排名次、摊位 ID 裁决；远端临闭摊与近端宽裕摊的取舍由抵达余量与跨区代价共同决定，相同输入经 `route_digest` 保证重算一致。
 
 ## 3. 退化与拦截原因码
 

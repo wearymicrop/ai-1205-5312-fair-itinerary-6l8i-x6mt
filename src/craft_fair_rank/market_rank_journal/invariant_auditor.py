@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 from ..core.fair_state_store import FairStateStore
 from ..craft_spacing_opt.contracts import SpacingRankResult
+from ..walk_route_planner.contracts import WalkRoutePlan
 from .contracts import ItineraryJournalEntry, MarketRankMetrics
 
 
@@ -76,6 +77,7 @@ class RankInvariantAuditor:
         relevant_booth_ids: Sequence[str],
         batch_invariant: bool,
         quota_conserved: bool,
+        walk_plan: WalkRoutePlan | None = None,
     ) -> ItineraryJournalEntry:
         ranked_ids = [item.booth_id for item in spacing_result.ranked_items]
         ranked_cats = [item.craft_category for item in spacing_result.ranked_items]
@@ -84,6 +86,7 @@ class RankInvariantAuditor:
         now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         digest_seed = f"{visitor_id}:{spacing_result.edition_id}:{spacing_result.edition_digest}:{','.join(ranked_ids)}:{now_iso}"
         journal_id = "JRN-" + hashlib.sha256(digest_seed.encode("utf-8")).hexdigest()[:12].upper()
+        walk_route_payload = walk_plan.to_dict() if walk_plan is not None else None
 
         with self.store.transaction() as conn:
             conn.execute(
@@ -91,8 +94,8 @@ class RankInvariantAuditor:
                 INSERT INTO rank_journal (
                     journal_id, visitor_id, edition_id, edition_digest,
                     quota_conserved, window_valid, batch_invariant,
-                    metrics_json, itinerary_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    metrics_json, itinerary_json, walk_route_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     journal_id,
@@ -104,6 +107,9 @@ class RankInvariantAuditor:
                     1 if batch_invariant else 0,
                     json.dumps(metrics.to_dict(), sort_keys=True, ensure_ascii=False),
                     json.dumps(spacing_result.to_dict(), sort_keys=True, ensure_ascii=False),
+                    json.dumps(walk_route_payload, sort_keys=True, ensure_ascii=False)
+                    if walk_route_payload is not None
+                    else None,
                     now_iso,
                 ),
             )
@@ -112,12 +118,13 @@ class RankInvariantAuditor:
             journal_id=journal_id,
             visitor_id=visitor_id,
             edition_id=spacing_result.edition_id,
-            edition_digest=spacing_result.edition_digest,
+            edition_digest=spacing_result.edition_id,
             quota_conserved=quota_conserved and spacing_result.quota_invariant_ok,
             window_valid=spacing_result.window_invariant_ok,
             batch_invariant=batch_invariant,
             metrics=metrics,
             created_at=now_iso,
+            walk_route=walk_route_payload,
         )
 
     def fetch_entries(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -126,7 +133,7 @@ class RankInvariantAuditor:
                 """
                 SELECT journal_id, visitor_id, edition_id, edition_digest,
                        quota_conserved, window_valid, batch_invariant,
-                       metrics_json, created_at
+                       metrics_json, walk_route_json, created_at
                   FROM rank_journal
                  ORDER BY rowid DESC
                  LIMIT ?
@@ -143,6 +150,9 @@ class RankInvariantAuditor:
                 "window_valid": bool(r["window_valid"]),
                 "batch_invariant": bool(r["batch_invariant"]),
                 "metrics": json.loads(str(r["metrics_json"])),
+                "walk_route": json.loads(str(r["walk_route_json"]))
+                if r["walk_route_json"] is not None
+                else None,
                 "created_at": str(r["created_at"]),
             }
             for r in rows

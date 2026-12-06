@@ -10,8 +10,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from craft_fair_rank.cli import run_degraded, run_demo, run_quota_alloc, run_rank_command
+from craft_fair_rank.cli import run_degraded, run_demo, run_quota_alloc, run_rank_command, run_walk_route_command
 from craft_fair_rank.server import create_http_server
+
+
+def _default_booths() -> list[dict]:
+    sample = Path(__file__).resolve().parents[1] / "sample_data" / "craft_fair_booths.json"
+    return json.loads(sample.read_text(encoding="utf-8"))["booths"]
 
 
 class TestCraftFairRankEndToEnd(unittest.TestCase):
@@ -82,6 +87,27 @@ class TestCraftFairRankEndToEnd(unittest.TestCase):
         self.assertEqual(st_j, 200)
         self.assertGreaterEqual(len(journal["entries"]), 1)
 
+    def test_walk_route_timing_ledger_persisted_to_journal(self) -> None:
+        st_rank, rank_res = self._call("POST", "/api/rank", {})
+        self.assertEqual(st_rank, 200)
+        st_j, journal = self._call("GET", "/api/journal/entries")
+        self.assertEqual(st_j, 200)
+        latest = journal["entries"][0]
+        self.assertIsNotNone(latest["walk_route"])
+        # The persisted ledger retains total walk time and per-stop arrival slack.
+        self.assertEqual(
+            latest["walk_route"]["total_walk_minutes"],
+            rank_res["walk_route"]["total_walk_minutes"],
+        )
+        self.assertEqual(
+            latest["walk_route"]["route_digest"],
+            rank_res["walk_route"]["route_digest"],
+        )
+        persisted_stops = latest["walk_route"]["stops"]
+        for stop in persisted_stops:
+            self.assertIn("arrival_slack_min", stop)
+            self.assertIn("cumulative_walk_min", stop)
+
     def test_http_calib_score_and_quota_register_hamilton_conservation(self) -> None:
         st_reg, reg = self._call(
             "POST",
@@ -109,6 +135,54 @@ class TestCraftFairRankEndToEnd(unittest.TestCase):
         ids = {e["edition_id"] for e in body["editions"]}
         self.assertIn("FAIR-QUOTA-DAY-V1", ids)
 
+    def test_http_rank_includes_walkable_route_with_timing_ledger(self) -> None:
+        st, body = self._call("POST", "/api/rank", {"pad_to_batch": 14})
+        self.assertEqual(st, 200)
+        route = body["walk_route"]
+        self.assertIn("route_digest", route)
+        self.assertTrue(route["closing_feasible"])
+        # Every stop records cumulative walk and arrival slack, arriving before closing.
+        for stop in route["stops"]:
+            self.assertGreaterEqual(stop["arrival_slack_min"], route["browse_buffer_minutes"])
+            self.assertLessEqual(
+                stop["arrival_minute"],
+                stop["closing_in_minutes"] - route["browse_buffer_minutes"] + 1e-9,
+            )
+            self.assertIn("walk_from_previous_min", stop)
+        self.assertGreater(route["total_walk_minutes"], 0.0)
+        self.assertEqual(
+            route["total_walk_minutes"],
+            round(sum(s["walk_from_previous_min"] for s in route["stops"]), 6),
+        )
+
+    def test_http_walk_route_endpoint_returns_standalone_plan(self) -> None:
+        st, body = self._call("POST", "/api/walk-route", {"dwell_minutes_by_booth": {}})
+        self.assertEqual(st, 200)
+        self.assertIn("stops", body)
+        self.assertIn("deferred", body)
+        self.assertEqual(body["visitor_id"], "VIS-2026-881")
+        # Deterministic: a second identical call yields the same digest.
+        st2, body2 = self._call("POST", "/api/walk-route", {})
+        self.assertEqual(st2, 200)
+        self.assertEqual(body["route_digest"], body2["route_digest"])
+
+    def test_http_walk_route_dwell_override_shrinks_feasible_coverage(self) -> None:
+        st_base, base = self._call("POST", "/api/walk-route", {})
+        st_long, long_dwell = self._call(
+            "POST",
+            "/api/walk-route",
+            {"dwell_minutes_by_booth": {b["booth_id"]: 40.0 for b in _default_booths()}},
+        )
+        self.assertEqual(st_base, 200)
+        self.assertEqual(st_long, 200)
+        self.assertLessEqual(len(long_dwell["stops"]), len(base["stops"]))
+        self.assertTrue(all(s["dwell_minutes"] == 40.0 for s in long_dwell["stops"]))
+
+    def test_walk_route_listed_in_routes_manifest(self) -> None:
+        st, routes = self._call("GET", "/routes")
+        self.assertEqual(st, 200)
+        self.assertIn("/api/walk-route", {r["path"] for r in routes["routes"]})
+
     def test_cli_demo_and_degraded_modes(self) -> None:
         demo = run_demo(db_path=str(Path(self.tmpdir.name) / "cli_demo.db"))
         self.assertTrue(demo["padded_batch_order_match"])
@@ -129,6 +203,20 @@ class TestCraftFairRankEndToEnd(unittest.TestCase):
         alloc = run_quota_alloc(total_slots=11)
         self.assertTrue(alloc["conserved"])
         self.assertEqual(sum(alloc["allocated_slots"].values()), 11)
+
+    def test_cli_walk_route_command_emits_deterministic_ledger(self) -> None:
+        first = run_walk_route_command(top_k=6, dwell=None, pad_to=None)
+        second = run_walk_route_command(top_k=6, dwell=None, pad_to=None)
+        self.assertEqual(
+            [s["booth_id"] for s in first["walk_route"]["stops"]],
+            [s["booth_id"] for s in second["walk_route"]["stops"]],
+        )
+        self.assertEqual(first["walk_route"]["route_digest"], second["walk_route"]["route_digest"])
+        self.assertTrue(first["walk_route"]["closing_feasible"])
+        for stop in first["walk_route"]["stops"]:
+            self.assertGreaterEqual(
+                stop["arrival_slack_min"], first["walk_route"]["browse_buffer_minutes"]
+            )
 
 
 if __name__ == "__main__":

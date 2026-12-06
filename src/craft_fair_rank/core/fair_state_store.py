@@ -65,6 +65,14 @@ def load_fair_policy(path: str | Path | None = None) -> dict[str, Any]:
             "urgency_weight": 0.30,
             "debias_weight": 0.20,
         },
+        "walk_route": {
+            "default_dwell_minutes": 10.0,
+            "browse_buffer_minutes": 10.0,
+            "cross_zone_penalty_min": 3.0,
+            "score_weight": 0.45,
+            "slack_weight": 0.35,
+            "cross_zone_weight": 0.20,
+        },
     }
 
 
@@ -110,10 +118,18 @@ _DDL_STATEMENTS = (
         batch_invariant INTEGER NOT NULL,
         metrics_json TEXT NOT NULL,
         itinerary_json TEXT NOT NULL,
+        walk_route_json TEXT,
         created_at TEXT NOT NULL
     );
     """,
 )
+
+
+def _migrate_rank_journal_walk_route(conn: sqlite3.Connection) -> None:
+    """Add the walk-route ledger column to databases created before the planner existed."""
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(rank_journal);").fetchall()}
+    if "walk_route_json" not in cols:
+        conn.execute("ALTER TABLE rank_journal ADD COLUMN walk_route_json TEXT;")
 
 
 class FairStateStore:
@@ -132,6 +148,7 @@ class FairStateStore:
         with self.transaction() as conn:
             for ddl in _DDL_STATEMENTS:
                 conn.execute(ddl)
+            _migrate_rank_journal_walk_route(conn)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
